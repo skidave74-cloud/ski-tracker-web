@@ -11,22 +11,34 @@
 <title>Ski Tracker POC</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
 <style>
-  :root { --ink:#0b2239; --blue:#1a73e8; --card:rgba(255,255,255,.95); }
+  :root { --ink:#0b2239; --blue:#1a73e8; --red:#d93025; --card:rgba(255,255,255,.96); }
   html, body { margin:0; height:100%; font:15px -apple-system, system-ui, sans-serif; color:var(--ink); background:#ddd; }
   #map { position:absolute; inset:0; }
   #hud { position:absolute; z-index:1000; left:10px; right:10px; top:calc(env(safe-area-inset-top,0px) + 10px);
-         background:var(--card); border-radius:14px; padding:10px 14px; box-shadow:0 2px 10px rgba(0,0,0,.25);
-         display:grid; grid-template-columns:repeat(3,1fr); gap:4px; text-align:center; }
-  #hud .v { font-size:24px; font-weight:700; font-variant-numeric:tabular-nums; }
-  #hud .l { font-size:11px; text-transform:uppercase; letter-spacing:.06em; opacity:.6; }
+         background:var(--card); border-radius:14px; padding:8px 12px; box-shadow:0 2px 10px rgba(0,0,0,.25);
+         display:grid; grid-template-columns:repeat(3,1fr); gap:2px 4px; text-align:center; }
+  .v { font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .l { font-size:10px; text-transform:uppercase; letter-spacing:.06em; opacity:.6; }
   #msg { grid-column:1/-1; font-size:12px; opacity:.75; min-height:1em; }
-  #locate { position:absolute; z-index:1000; right:12px; bottom:calc(env(safe-area-inset-bottom,0px) + 34px);
-            width:52px; height:52px; border-radius:50%; border:0; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,.3);
-            font-size:24px; color:var(--blue); }
+  #bar { position:absolute; z-index:1000; left:10px; right:10px; bottom:calc(env(safe-area-inset-bottom,0px) + 24px);
+         display:flex; gap:10px; align-items:center; }
+  #rec { flex:1; height:56px; border:0; border-radius:28px; font-size:18px; font-weight:700; color:#fff; background:#188038;
+         box-shadow:0 2px 8px rgba(0,0,0,.3); }
+  #rec.on { background:var(--red); }
+  .round { width:56px; height:56px; border-radius:50%; border:0; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,.3);
+           font-size:22px; color:var(--blue); flex:none; }
+  #sheet { position:absolute; z-index:2000; left:0; right:0; bottom:0; max-height:75%; overflow:auto; background:#fff;
+           border-radius:16px 16px 0 0; box-shadow:0 -2px 12px rgba(0,0,0,.3);
+           padding:14px 16px calc(env(safe-area-inset-bottom,0px) + 16px); }
+  #sheet h2 { margin:0 0 8px; font-size:18px; }
+  #sheet .row { display:flex; justify-content:space-between; gap:8px; padding:8px 0; border-bottom:1px solid #eee; font-size:14px; }
+  #sheet .row span:last-child { font-variant-numeric:tabular-nums; opacity:.75; text-align:right; }
+  #sheet .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  #sheet button { padding:10px 14px; border-radius:10px; border:1px solid #ccc; background:#f6f7f9; font-size:15px; }
   .me { width:16px; height:16px; background:var(--blue); border:3px solid #fff; border-radius:50%;
         box-shadow:0 0 0 2px rgba(26,115,232,.35), 0 1px 4px rgba(0,0,0,.5); }
   .lodge { background:#6d4c41; color:#fff; border-radius:6px; padding:2px 6px; font-size:12px; font-weight:600; white-space:nowrap; }
-  .leaflet-control-layers { margin-top:calc(env(safe-area-inset-top,0px) + 110px) !important; }
+  .leaflet-control-layers { margin-top:calc(env(safe-area-inset-top,0px) + 150px) !important; }
 </style>
 </head>
 <body>
@@ -34,30 +46,96 @@
 <div id="hud">
   <div><div class="v" id="spd">–</div><div class="l">mph</div></div>
   <div><div class="v" id="alt">–</div><div class="l">altitude ft</div></div>
-  <div><div class="v" id="acc">–</div><div class="l">GPS ± ft</div></div>
+  <div><div class="v" id="time">0:00</div><div class="l">recording</div></div>
+  <div><div class="v" id="runs">0</div><div class="l">runs</div></div>
+  <div><div class="v" id="lifts">0</div><div class="l">lifts</div></div>
+  <div><div class="v" id="vert">0</div><div class="l">vert ft</div></div>
   <div id="msg">Waiting for location…</div>
 </div>
-<button id="locate" aria-label="Centre on me">➤</button>
+<div id="bar">
+  <button class="round" id="day" aria-label="Day summary">☰</button>
+  <button id="rec">Start recording</button>
+  <button class="round" id="locate" aria-label="Centre on me">➤</button>
+</div>
+<div id="sheet" hidden></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="skicore.js"></script>
 <script>
+"use strict";
 const K1 = [43.617591, -72.80339];   // K-1 Lodge, approximate
-const msg = (t) => document.getElementById("msg").textContent = t;
+const BBOX = "43.57,-72.87,43.70,-72.74";
+const KEY = "skitracker.session.v1", AREA_KEY = "skitracker.area.v1";
+const $ = (id) => document.getElementById(id);
+const msg = (t) => $("msg").textContent = t;
+const FT = 3.28084, MPH = 2.23694;
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
+};
 
+// ---------- Map ----------
 const map = L.map("map", { zoomControl:false }).setView(K1, 15);
-const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-  { maxZoom:19, attribution:"© OpenStreetMap contributors" });
-const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-  { maxZoom:19, attribution:"Imagery © Esri" });
-const pistes = L.tileLayer("https://tiles.opensnowmap.org/pistes/{z}/{x}/{y}.png",
-  { maxZoom:18, attribution:"Pistes © OpenSnowMap.org (CC-BY-SA)" });
+const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"© OpenStreetMap contributors" });
+const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom:19, attribution:"Imagery © Esri" });
+const pistes = L.tileLayer("https://tiles.opensnowmap.org/pistes/{z}/{x}/{y}.png", { maxZoom:18, attribution:"Pistes © OpenSnowMap.org (CC-BY-SA)" });
+const liftLayer = L.layerGroup();
 osm.addTo(map); pistes.addTo(map);
-L.control.layers({ "Map":osm, "Satellite":sat }, { "Ski trails":pistes }, { position:"topright" }).addTo(map);
-
+L.control.layers({ "Map":osm, "Satellite":sat }, { "Ski trails":pistes, "Lift names":liftLayer }, { position:"topright" }).addTo(map);
 L.marker(K1, { icon:L.divIcon({ className:"", html:'<div class="lodge">K-1 Lodge</div>', iconSize:null }) }).addTo(map);
+const trackLine = L.polyline([], { color:"#1a73e8", weight:3, opacity:.5 }).addTo(map);
+const segLayer = L.layerGroup().addTo(map);
 
-let dot, ring, last, follow = true;
+// ---------- Session (raw samples are the source of truth) ----------
+// stored compactly: [t, lat, lon, alt, acc, spd]
+let session = store.get(KEY);            // { start, end, s: [[...]] }
+let recording = !!(session && !session.end);
+let dirty = 0, area = null, result = null;
+const toSample = (r) => ({ t:r[0], lat:r[1], lon:r[2], alt:r[3], acc:r[4], spd:r[5] });
+const samples = () => (session ? session.s.map(toSample) : []);
+function save() { if (session && !store.set(KEY, session)) msg("⚠️ Phone storage full: export GPX now"); dirty = 0; }
+
+if (session) trackLine.setLatLngs(session.s.map((r) => [r[1], r[2]]));
+if (recording) msg("Recording resumed (" + session.s.length + " points saved)");
+
+// ---------- Screen wake lock (Safari stops GPS when the screen locks) ----------
+let wake = null;
+async function keepAwake() {
+  try { if ("wakeLock" in navigator && !wake) { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => wake = null); } } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && recording) keepAwake();
+  if (document.visibilityState === "hidden" && session) save();
+});
+window.addEventListener("pagehide", () => session && save());
+
+// ---------- Record button ----------
+function renderRec() {
+  $("rec").textContent = recording ? "■ Stop" : (session && session.s.length ? "Start new day" : "Start recording");
+  $("rec").classList.toggle("on", recording);
+}
+$("rec").onclick = () => {
+  if (recording) {
+    if (!confirm("Stop recording? Your day stays saved on this phone.")) return;
+    recording = false; session.end = Date.now(); save(); analyzeNow();
+  } else {
+    if (session && session.s.length && !confirm("Start a new day? The previous recording will be replaced. Export it first if you want to keep it.")) return;
+    session = { start: Date.now(), end: null, s: [] }; recording = true; save();
+    trackLine.setLatLngs([]); segLayer.clearLayers(); result = null; updateStats(); keepAwake();
+    msg("Recording. Keep this page open with the screen on.");
+  }
+  renderRec();
+};
+renderRec();
+setInterval(() => {
+  if (!session) return;
+  const end = session.end || Date.now(), sec = Math.floor((end - session.start) / 1000);
+  $("time").textContent = Math.floor(sec / 3600) + ":" + String(Math.floor(sec / 60) % 60).padStart(2, "0");
+}, 1000);
+
+// ---------- GPS ----------
+let dot, ring, last, follow = true, lastT = 0;
 map.on("dragstart", () => follow = false);
-document.getElementById("locate").onclick = () => { follow = true; if (last) map.setView(last, Math.max(map.getZoom(), 16)); };
+$("locate").onclick = () => { follow = true; if (last) map.setView(last, Math.max(map.getZoom(), 16)); };
 
 function onPos(p) {
   const c = p.coords, ll = [c.latitude, c.longitude]; last = ll;
@@ -66,17 +144,115 @@ function onPos(p) {
     ring = L.circle(ll, { radius:c.accuracy, color:"#1a73e8", weight:1, fillOpacity:.1 }).addTo(map);
     map.setView(ll, 16);
   } else { dot.setLatLng(ll); ring.setLatLng(ll).setRadius(c.accuracy); if (follow) map.panTo(ll); }
-  document.getElementById("spd").textContent = c.speed != null && c.speed >= 0 ? (c.speed * 2.23694).toFixed(1) : "0.0";
-  document.getElementById("alt").textContent = c.altitude != null ? Math.round(c.altitude * 3.28084) : "–";
-  document.getElementById("acc").textContent = Math.round(c.accuracy * 3.28084);
-  msg(`${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)} · ${new Date(p.timestamp).toLocaleTimeString()}`);
+  $("spd").textContent = c.speed != null && c.speed >= 0 ? (c.speed * MPH).toFixed(1) : "–";
+  $("alt").textContent = c.altitude != null ? Math.round(c.altitude * FT) : "–";
+
+  if (recording && p.timestamp - lastT >= 1000 && c.accuracy <= 100) {
+    lastT = p.timestamp;
+    session.s.push([p.timestamp, +c.latitude.toFixed(6), +c.longitude.toFixed(6),
+                    c.altitude != null ? +c.altitude.toFixed(1) : null, Math.round(c.accuracy),
+                    c.speed != null ? +c.speed.toFixed(2) : -1]);
+    trackLine.addLatLng(ll);
+    if (++dirty >= 10) save();
+    msg(`Recording · ${session.s.length} points · GPS ±${Math.round(c.accuracy * FT)} ft`);
+  } else if (!recording) {
+    msg(`${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)} · GPS ±${Math.round(c.accuracy * FT)} ft`);
+  }
 }
 function onErr(e) {
   msg(e.code === 1 ? "Location blocked: Settings › Privacy › Location Services › Safari Websites › While Using"
                    : "Location error: " + e.message);
 }
 if (!("geolocation" in navigator)) msg("This browser has no location support.");
-else navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy:true, maximumAge:2000, timeout:20000 });
+else navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy:true, maximumAge:0, timeout:30000 });
+if (recording) keepAwake();
+
+// ---------- Analysis (never allowed to break recording) ----------
+function analyzeNow() {
+  try {
+    if (!session || !window.SkiCore) return;
+    result = SkiCore.analyze(samples(), area);
+    segLayer.clearLayers();
+    for (const g of result.segments) {
+      if (g.kind === "idle") continue;
+      const ll = result.samples.slice(g.i0, g.i1 + 1).map((p) => [p.lat, p.lon]);
+      L.polyline(ll, g.kind === "run" ? { color:"#d93025", weight:4 } : { color:"#7b1fa2", weight:4, dashArray:"6 6" })
+        .bindTooltip(label(g)).addTo(segLayer);
+    }
+    updateStats();
+  } catch (e) { console.error(e); }
+}
+function updateStats() {
+  const t = result ? result.totals : { runs:0, lifts:0, vert:0 };
+  $("runs").textContent = t.runs; $("lifts").textContent = t.lifts;
+  $("vert").textContent = Math.round(t.vert * FT).toLocaleString();
+}
+setInterval(() => { if (recording) analyzeNow(); }, 15000);
+analyzeNow();
+
+const mmss = (s) => Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0");
+function label(g) {
+  return g.kind === "run" ? `Run ${g.n}${g.name ? " · " + g.name : ""}` : `Lift ${g.n}${g.name ? " · " + g.name : ""}`;
+}
+
+// ---------- Day sheet ----------
+$("day").onclick = () => {
+  analyzeNow();
+  const sh = $("sheet"), t = result ? result.totals : null;
+  const rows = result ? result.segments.filter((g) => g.kind !== "idle").reverse().map((g) =>
+    `<div class="row"><span>${label(g)}</span><span>${new Date(g.start).toLocaleTimeString([], { hour:"numeric", minute:"2-digit" })} · ${mmss(g.sec)}` +
+    (g.kind === "run" ? ` · ${Math.round(g.vert * FT)} ft · top ${(g.top * MPH).toFixed(0)} mph` : ` · +${Math.round(g.vert * FT)} ft`) +
+    `</span></div>`).join("") : "";
+  sh.innerHTML = `<h2>Today</h2>` +
+    (t ? `<div class="row"><span>Runs / lifts</span><span>${t.runs} / ${t.lifts}</span></div>
+          <div class="row"><span>Vertical skied</span><span>${Math.round(t.vert * FT).toLocaleString()} ft</span></div>
+          <div class="row"><span>Distance skied</span><span>${(t.dist / 1609.34).toFixed(1)} mi</span></div>
+          <div class="row"><span>Top speed</span><span>${(t.top * MPH).toFixed(1)} mph</span></div>` : "") +
+    `<div class="row"><span>GPS points saved</span><span>${session ? session.s.length : 0}</span></div>` +
+    (rows || `<p>No runs or lifts detected yet.</p>`) +
+    `<div class="btns"><button id="gpx">Export GPX</button><button id="close">Close</button></div>`;
+  sh.hidden = false;
+  $("close").onclick = () => sh.hidden = true;
+  $("gpx").onclick = exportGPX;
+};
+async function exportGPX() {
+  if (!session || !session.s.length) return alert("Nothing recorded yet.");
+  const name = "ski-" + new Date(session.start).toISOString().slice(0, 10);
+  const gpx = SkiCore.toGPX(samples(), name);
+  const file = new File([gpx], name + ".gpx", { type:"application/gpx+xml" });
+  try { if (navigator.canShare && navigator.canShare({ files:[file] })) { await navigator.share({ files:[file], title:name }); return; } } catch (e) { if (e.name === "AbortError") return; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+}
+
+// ---------- Trail & lift names (OpenStreetMap via Overpass, cached on the phone) ----------
+function drawLifts() {
+  liftLayer.clearLayers();
+  for (const l of area.lifts) L.polyline(l.pts, { color:"#222", weight:2, dashArray:"4 4" }).bindTooltip(l.name || l.type).addTo(liftLayer);
+}
+async function loadArea() {
+  const cached = store.get(AREA_KEY);
+  if (cached && cached.bbox === BBOX && Date.now() - cached.at < 7 * 864e5) {
+    area = SkiCore.prepareArea(cached.area); drawLifts(); analyzeNow(); return;
+  }
+  const q = `[out:json][timeout:60];(way["aerialway"~"chair_lift|gondola|cable_car|mixed_lift|magic_carpet|platter|t-bar|j-bar|drag_lift|rope_tow"](${BBOX});way["piste:type"="downhill"](${BBOX}););out geom tags;`;
+  for (const host of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+    try {
+      const r = await fetch(host, { method:"POST", body:"data=" + encodeURIComponent(q), headers:{ "Content-Type":"application/x-www-form-urlencoded" } });
+      if (!r.ok) continue;
+      area = SkiCore.parseOverpass(await r.json());
+      if (!area.lifts.length && !area.pistes.length) { area = null; continue; }
+      const { lifts, pistes } = area;
+      store.set(AREA_KEY, { bbox:BBOX, at:Date.now(), area:{ lifts:lifts.map(({ name, type, pts }) => ({ name, type, pts })), pistes:pistes.map(({ name, diff, pts }) => ({ name, diff, pts })) } });
+      drawLifts(); analyzeNow();
+      if (!recording) msg(`Loaded ${area.pistes.length} trails and ${area.lifts.length} lifts`);
+      return;
+    } catch (e) { /* try next host */ }
+  }
+  if (!recording) msg("Trail names unavailable right now; recording still works.");
+}
+loadArea();
+
+window.SkiTrackerDebug = { onPos, get session() { return session; }, get result() { return result; } };
 </script>
 </body>
 </html>
